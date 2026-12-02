@@ -61,10 +61,7 @@ jobs:
         shell: pwsh
 
       - name: Build OpenVINO wheel
-        run: cmake --build build --target ie_wheel --parallel
-
-      - name: Stage C++ install tree for openvino.genai
-        run: cmake --install build --prefix ov_install
+        run: cmake --build build --target ie_wheel compile_tool --parallel
 
       - name: Collect wheel
         shell: pwsh
@@ -79,6 +76,9 @@ jobs:
           name: openvino-win-cp313
           path: dist/openvino-*.whl
           retention-days: 14
+
+      - name: Stage C++ install tree for openvino.genai
+        run: cmake --install build --prefix ov_install
 
       - name: Upload C++ SDK artifact for openvino.genai
         uses: actions/upload-artifact@v4
