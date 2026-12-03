@@ -2,9 +2,6 @@ name: Build Windows Wheel
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - piyushmakhijabranch
 
 permissions:
   contents: read
