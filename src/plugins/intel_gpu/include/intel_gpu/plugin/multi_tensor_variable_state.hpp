@@ -5,6 +5,10 @@
 
 #include "intel_gpu/plugin/variable_state.hpp"
 #include "openvino/core/partial_shape.hpp"
+#include "ov_ops/dynamic_quantize.hpp"
+
+#include <cstdint>
+#include <vector>
 
 namespace ov::intel_gpu {
 
@@ -40,25 +44,51 @@ public:
     VariableState::Ptr get_beam_table_state() const;
     ov::PartialShape get_beam_table_shape(const ov::PartialShape& kv_cache_shape);
 
-private:
+protected:
     size_t m_beam_axis = 0;
     size_t m_concat_axis = 0;
 };
 
-// This is multi-tensor state for Indirect KV-Cache + Gemm pattern
-// Internally it stores KV Cache state + Beam Table state + compression scales state + (optional compression zero points)
+/**
+ * @brief Multi-tensor variable state for compressed Indirect KV-Cache + Gemm patterns.
+ *
+ * Stores KV-cache data, beam table, compression scales, and optional compression zero-points.
+ */
 class VariableStateIndirectKVCacheCompressed : public VariableStateIndirectKVCache {
 public:
-    VariableStateIndirectKVCacheCompressed(const VariableStateInfo& info,
-                                           std::shared_ptr<RemoteContextImpl> context,
-                                           std::shared_ptr<cldnn::ShapePredictor> shape_predictor,
-                                           const std::vector<cldnn::layout>& output_layouts,
-                                           size_t beam_idx,
-                                           size_t concat_idx,
-                                           bool has_zp_state);
+    /**
+     * @brief Constructs a compressed indirect KV-cache variable state.
+     * @param info Descriptor for the primary KV-cache state.
+     * @param context GPU remote context used for memory allocation and locking.
+     * @param shape_predictor Shape predictor for dynamic state resizing.
+     * @param output_layouts Output layouts for KV-cache, scales, and optional zero-points.
+     * @param beam_idx Axis index corresponding to beam dimension.
+     * @param concat_idx Axis index corresponding to sequence concatenation dimension.
+     * @param has_zp_state Whether a separate zero-point state is allocated.
+     * @param is_int4_compressed Whether KV-cache elements are packed INT4 pairs.
+     * @param quantization_type Quantization scheme (Symmetric or Asymmetric).
+     * @param scales_zp_output_order Axis permutation for scale/zero-point layout.
+     */
+    VariableStateIndirectKVCacheCompressed(
+        const VariableStateInfo& info,
+        std::shared_ptr<RemoteContextImpl> context,
+        std::shared_ptr<cldnn::ShapePredictor> shape_predictor,
+        const std::vector<cldnn::layout>& output_layouts,
+        size_t beam_idx,
+        size_t concat_idx,
+        bool has_zp_state,
+        bool is_int4_compressed = false,
+        ov::op::internal::DynamicQuantize::QuantizationType quantization_type =
+            ov::op::internal::DynamicQuantize::QuantizationType::Symmetric,
+        std::vector<uint64_t> scales_zp_output_order = {});
     using Ptr = std::shared_ptr<VariableStateIndirectKVCacheCompressed>;
 
     void set_state(const ov::SoPtr<ov::ITensor>& state) override;
+
+    /**
+     * @brief Decompresses and optionally beam-rearranges the KV-cache into a host tensor.
+     * @return Host tensor containing dequantized KV-cache values.
+     */
     ov::SoPtr<ov::ITensor> get_state() const override;
 
     VariableState::Ptr get_compression_scale_state() const;
@@ -70,5 +100,9 @@ public:
 
 private:
     bool m_has_zp_state = false;
+    bool m_is_int4_compressed = false;
+    ov::op::internal::DynamicQuantize::QuantizationType m_quantization_type =
+        ov::op::internal::DynamicQuantize::QuantizationType::Symmetric;
+    std::vector<uint64_t> m_scales_zp_output_order = {};
 };
 }  // namespace ov::intel_gpu

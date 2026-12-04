@@ -163,8 +163,10 @@ public:
 
         ov::element::Type inference_precision =
             core->get_property(ov::test::utils::DEVICE_GPU, ov::hint::inference_precision);
-        auto compare_tensors = [&model, &inference_precision](const std::vector<ov::Tensor> expected,
-                                                              const std::vector<ov::Tensor>& actual) {
+        auto compare_tensors = [&model, &inference_precision](const std::vector<ov::Tensor>& expected,
+                                                              const std::vector<ov::Tensor>& actual,
+                                                              double abs_threshold = 1e-1f,
+                                                              double rel_threshold = 1e-1f) {
             ASSERT_EQ(expected.size(), actual.size());
             const auto& compareMap = ov::test::utils::getCompareMap();
             for (size_t i = 0; i < expected.size(); i++) {
@@ -175,8 +177,8 @@ public:
                            inference_precision,
                            expected[i],
                            actual[i],
-                           1e-1f,
-                           1e-1f,
+                           abs_threshold,
+                           rel_threshold,
                            0.1f,
                            1.f);
             }
@@ -310,15 +312,19 @@ public:
                 compare_tensors({ref_results[0]}, {sdpa_out});
             }
 
-            if (!compressed) {
-                auto variables = infer_request.query_state();
-                for (auto& variable : variables) {
-                    auto state = variable.get_state();
-                    ASSERT_EQ(state.get_element_type(), element_type);
-                    if (state.get_shape()[3] == k_features)
-                        compare_tensors({ref_k_cache}, {state});
-                    if (state.get_shape()[3] == v_features)
-                        compare_tensors({ref_v_cache}, {state});
+            auto variables = infer_request.query_state();
+            const double state_abs_threshold = compressed ? 2e-1f : 1e-1f;
+            const double state_rel_threshold = compressed ? 2e-1f : 1e-1f;
+            for (auto& variable : variables) {
+                auto state = variable.get_state();
+                ASSERT_EQ(state.get_element_type(), element_type);
+                if (state.get_shape()[3] == k_features) {
+                    ASSERT_EQ(state.get_shape(), ref_k_cache.get_shape());
+                    compare_tensors({ref_k_cache}, {state}, state_abs_threshold, state_rel_threshold);
+                }
+                if (state.get_shape()[3] == v_features) {
+                    ASSERT_EQ(state.get_shape(), ref_v_cache.get_shape());
+                    compare_tensors({ref_v_cache}, {state}, state_abs_threshold, state_rel_threshold);
                 }
             }
 

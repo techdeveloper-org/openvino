@@ -4,7 +4,9 @@
 
 #include "openvino/core/partial_shape.hpp"
 #include "openvino/core/shape.hpp"
+#include "openvino/core/type/bfloat16.hpp"
 #include "openvino/core/type/element_type.hpp"
+#include "openvino/core/type/float16.hpp"
 #include "openvino/runtime/make_tensor.hpp"
 #include "openvino/runtime/tensor.hpp"
 #include "intel_gpu/plugin/variable_state.hpp"
@@ -17,7 +19,10 @@
 #include "intel_gpu/runtime/layout.hpp"
 #include "intel_gpu/runtime/debug_configuration.hpp"
 
+#include <array>
+#include <cstring>
 #include <memory>
+#include <optional>
 
 namespace ov::intel_gpu {
 
@@ -158,6 +163,63 @@ VariableState::Ptr VariableStateIndirectKVCache::get_beam_table_state() const {
     return m_hidden_states[1];
 }
 
+namespace {
+
+float read_element_as_float(const uint8_t* base, size_t elem_idx, ov::element::Type type) {
+    switch (type) {
+    case ov::element::f32: {
+        float val = 0.0f;
+        std::memcpy(&val, base + elem_idx * sizeof(float), sizeof(float));
+        return val;
+    }
+    case ov::element::f16: {
+        ov::float16 val;
+        std::memcpy(&val, base + elem_idx * sizeof(ov::float16), sizeof(ov::float16));
+        return static_cast<float>(val);
+    }
+    case ov::element::bf16: {
+        ov::bfloat16 val;
+        std::memcpy(&val, base + elem_idx * sizeof(ov::bfloat16), sizeof(ov::bfloat16));
+        return static_cast<float>(val);
+    }
+    case ov::element::i8: {
+        int8_t val = 0;
+        std::memcpy(&val, base + elem_idx * sizeof(int8_t), sizeof(int8_t));
+        return static_cast<float>(val);
+    }
+    case ov::element::u8: {
+        uint8_t val = 0;
+        std::memcpy(&val, base + elem_idx * sizeof(uint8_t), sizeof(uint8_t));
+        return static_cast<float>(val);
+    }
+    default:
+        OPENVINO_THROW("[GPU] Unsupported element type for compressed KV-cache read: ", type);
+    }
+}
+
+void write_element_from_float(uint8_t* base, size_t elem_idx, ov::element::Type type, float value) {
+    switch (type) {
+    case ov::element::f32: {
+        std::memcpy(base + elem_idx * sizeof(float), &value, sizeof(float));
+        break;
+    }
+    case ov::element::f16: {
+        ov::float16 val(value);
+        std::memcpy(base + elem_idx * sizeof(ov::float16), &val, sizeof(ov::float16));
+        break;
+    }
+    case ov::element::bf16: {
+        ov::bfloat16 val(value);
+        std::memcpy(base + elem_idx * sizeof(ov::bfloat16), &val, sizeof(ov::bfloat16));
+        break;
+    }
+    default:
+        OPENVINO_THROW("[GPU] Unsupported element type for compressed KV-cache write: ", type);
+    }
+}
+
+}  // namespace
+
 VariableStateIndirectKVCacheCompressed::VariableStateIndirectKVCacheCompressed(
     const VariableStateInfo& info,
     std::shared_ptr<RemoteContextImpl> context,
@@ -165,9 +227,15 @@ VariableStateIndirectKVCacheCompressed::VariableStateIndirectKVCacheCompressed(
     const std::vector<cldnn::layout>& output_layouts,
     size_t beam_idx,
     size_t concat_idx,
-    bool has_zp_state)
+    bool has_zp_state,
+    bool is_int4_compressed,
+    ov::op::internal::DynamicQuantize::QuantizationType quantization_type,
+    std::vector<uint64_t> scales_zp_output_order)
     : VariableStateIndirectKVCache(info, context, shape_predictor, beam_idx, concat_idx),
-      m_has_zp_state(has_zp_state) {
+      m_has_zp_state(has_zp_state),
+      m_is_int4_compressed(is_int4_compressed),
+      m_quantization_type(quantization_type),
+      m_scales_zp_output_order(std::move(scales_zp_output_order)) {
     OPENVINO_ASSERT((has_zp_state && output_layouts.size() == 3) ||
                     (!has_zp_state && output_layouts.size() == 2),
                     "[GPU] Unexpected number of output layouts for VariableStateIndirectKVCacheCompressed");
@@ -214,7 +282,151 @@ void VariableStateIndirectKVCacheCompressed::set_state(const ov::SoPtr<ov::ITens
 }
 
 ov::SoPtr<ov::ITensor> VariableStateIndirectKVCacheCompressed::get_state() const {
-    OPENVINO_THROW("[GPU] get_state API is supported only when KV-cache compression is disabled");
+    const auto& kv_state = m_hidden_states[0];
+    const auto& scale_state = get_compression_scale_state();
+    const ov::element::Type scale_dt = scale_state->get_layout().data_type;
+    const ov::element::Type out_type =
+        (scale_dt == ov::element::f16 || scale_dt == ov::element::bf16 || scale_dt == ov::element::f32)
+            ? scale_dt
+            : kv_state->get_user_specified_type();
+
+    auto kv_mem = kv_state->get_memory();
+    if (kv_mem == nullptr) {
+        auto shape = get_tensor_shape(kv_state->get_layout().get_partial_shape());
+        if (m_is_int4_compressed && !shape.empty()) {
+            shape.back() *= 2;
+        }
+        return m_context->create_host_tensor(out_type, shape);
+    }
+
+    const auto& kv_layout = kv_mem->get_layout();
+    const auto kv_shape = kv_layout.get_shape();
+    OPENVINO_ASSERT(kv_shape.size() == 4, "[GPU] Compressed KV-cache expects 4D tensor, got ", kv_shape.size(), "D");
+    OPENVINO_ASSERT(m_beam_axis < 4 && m_concat_axis < 4,
+                    "[GPU] Invalid KV-cache axes: beam_axis=", m_beam_axis, ", concat_axis=", m_concat_axis);
+
+    if (!m_scales_zp_output_order.empty()) {
+        OPENVINO_ASSERT(m_scales_zp_output_order.size() == 4,
+                        "[GPU] Expected 4D scales_zp_output_order, got size ", m_scales_zp_output_order.size());
+        for (const auto axis : m_scales_zp_output_order) {
+            OPENVINO_ASSERT(axis < 4, "[GPU] Invalid axis in scales_zp_output_order: ", axis);
+        }
+    }
+
+    auto out_shape = kv_shape;
+    if (m_is_int4_compressed) {
+        out_shape.back() *= 2;
+    }
+
+    auto tensor = m_context->create_host_tensor(out_type, out_shape);
+    if (ov::shape_size(out_shape) == 0) {
+        return tensor;
+    }
+
+    GPU_DEBUG_TRACE_DETAIL << m_name << " : Decompressing KV-cache state (kv_shape=" << kv_shape.to_string()
+                           << ", out_shape=" << out_shape.to_string() << ", out_type=" << out_type
+                           << ", int4=" << m_is_int4_compressed << ")" << std::endl;
+
+    auto& stream = m_context->get_engine().get_service_stream();
+    auto scale_mem = scale_state->get_memory();
+    OPENVINO_ASSERT(scale_mem != nullptr, "[GPU] Compression scale memory is null");
+    const auto& scale_layout = scale_mem->get_layout();
+    const ov::element::Type kv_dt = kv_layout.data_type;
+    const ov::element::Type scale_mem_dt = scale_layout.data_type;
+
+    cldnn::mem_lock<uint8_t, cldnn::mem_lock_type::read> kv_lock(kv_mem, stream);
+    cldnn::mem_lock<uint8_t, cldnn::mem_lock_type::read> scale_lock(scale_mem, stream);
+
+    std::optional<cldnn::mem_lock<uint8_t, cldnn::mem_lock_type::read>> zp_lock;
+    cldnn::layout zp_layout;
+    ov::element::Type zp_dt = ov::element::dynamic;
+    if (m_has_zp_state) {
+        auto zp_mem = get_compression_zp_state()->get_memory();
+        OPENVINO_ASSERT(zp_mem != nullptr, "[GPU] Compression zero-point memory is null");
+        zp_layout = zp_mem->get_layout();
+        zp_dt = zp_layout.data_type;
+        zp_lock.emplace(zp_mem, stream);
+    }
+
+    auto bt_mem = m_hidden_states[1]->get_memory();
+    const bool use_beam_table = kv_shape[m_beam_axis] > 1 && bt_mem != nullptr;
+    std::optional<cldnn::mem_lock<int32_t, cldnn::mem_lock_type::read>> bt_lock;
+    if (use_beam_table) {
+        bt_lock.emplace(bt_mem, stream);
+    }
+
+    auto* dst = static_cast<uint8_t*>(tensor->data());
+
+    for (size_t b = 0; b < kv_shape[0]; ++b) {
+        for (size_t f = 0; f < kv_shape[1]; ++f) {
+            for (size_t y = 0; y < kv_shape[2]; ++y) {
+                const std::array<size_t, 4> out_coords = {b, f, y, 0};
+                size_t b_kv = out_coords[m_beam_axis];
+                if (use_beam_table) {
+                    const size_t bt_idx = out_coords[m_beam_axis] * kv_shape[m_concat_axis] + out_coords[m_concat_axis];
+                    const int32_t raw_b_kv = (*bt_lock)[bt_idx];
+                    OPENVINO_ASSERT(raw_b_kv >= 0 && static_cast<size_t>(raw_b_kv) < kv_shape[m_beam_axis],
+                                    "[GPU] Beam table index out of bounds: ", raw_b_kv, " vs beam_size=", kv_shape[m_beam_axis]);
+                    b_kv = static_cast<size_t>(raw_b_kv);
+                }
+
+                const std::array<size_t, 4> base_scale_coords = {b_kv, f, y, 0};
+                std::vector<ov::Dimension::value_type> scale_coords = {
+                    static_cast<ov::Dimension::value_type>(base_scale_coords[0]),
+                    static_cast<ov::Dimension::value_type>(base_scale_coords[1]),
+                    static_cast<ov::Dimension::value_type>(base_scale_coords[2]),
+                    static_cast<ov::Dimension::value_type>(base_scale_coords[3])};
+                if (!m_scales_zp_output_order.empty()) {
+                    for (size_t i = 0; i < 4; ++i) {
+                        scale_coords[i] = static_cast<ov::Dimension::value_type>(base_scale_coords[m_scales_zp_output_order[i]]);
+                    }
+                }
+
+                const cldnn::tensor scale_tensor(cldnn::format::bfyx, scale_coords, static_cast<ov::Dimension::value_type>(0));
+                const size_t scale_offset = scale_layout.get_linear_offset(scale_tensor);
+                const float scale = read_element_as_float(scale_lock.data(), scale_offset, scale_mem_dt);
+
+                float zp = 0.0f;
+                if (m_quantization_type == ov::op::internal::DynamicQuantize::QuantizationType::Asymmetric) {
+                    if (m_has_zp_state) {
+                        const size_t zp_offset = zp_layout.get_linear_offset(scale_tensor);
+                        zp = read_element_as_float(zp_lock->data(), zp_offset, zp_dt);
+                    } else {
+                        // InterleavedScalesZP stores [scale, zp] pairs contiguously in scale_mem
+                        zp = read_element_as_float(scale_lock.data(), scale_offset + 1, scale_mem_dt);
+                    }
+                }
+
+                std::vector<ov::Dimension::value_type> kv_coords = {
+                    static_cast<ov::Dimension::value_type>(b),
+                    static_cast<ov::Dimension::value_type>(f),
+                    static_cast<ov::Dimension::value_type>(y),
+                    0};
+                kv_coords[m_beam_axis] = static_cast<ov::Dimension::value_type>(b_kv);
+
+                const size_t out_row_base = ((b * out_shape[1] + f) * out_shape[2] + y) * out_shape[3];
+
+                for (size_t x = 0; x < kv_shape[3]; ++x) {
+                    kv_coords[3] = static_cast<ov::Dimension::value_type>(x);
+                    const cldnn::tensor kv_tensor(cldnn::format::bfyx, kv_coords, static_cast<ov::Dimension::value_type>(0));
+                    const size_t kv_offset = kv_layout.get_linear_offset(kv_tensor);
+
+                    if (m_is_int4_compressed) {
+                        const uint8_t packed = kv_lock[kv_offset];
+                        const float q_lo = static_cast<float>(packed & 0x0Fu);
+                        const float q_hi = static_cast<float>((packed >> 4) & 0x0Fu);
+                        write_element_from_float(dst, out_row_base + 2 * x, out_type, (q_lo - zp) * scale);
+                        write_element_from_float(dst, out_row_base + 2 * x + 1, out_type, (q_hi - zp) * scale);
+                    } else {
+                        const float q = read_element_as_float(kv_lock.data(), kv_offset, kv_dt);
+                        write_element_from_float(dst, out_row_base + x, out_type, (q - zp) * scale);
+                    }
+                }
+            }
+        }
+    }
+
+    return tensor;
 }
 
 }  // namespace ov::intel_gpu

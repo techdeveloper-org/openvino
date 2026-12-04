@@ -973,6 +973,9 @@ void SyncInferRequest::allocate_states() {
         int64_t concat_axis = 0;
         bool compressed = false;
         bool has_zp_state = false;
+        bool is_int4_compressed = false;
+        auto quantization_type = ov::op::internal::DynamicQuantize::QuantizationType::Symmetric;
+        std::vector<uint64_t> scales_zp_output_order;
         auto kv_cache_shape = vi.second.m_layout.get_partial_shape();
         std::vector<cldnn::layout> states_layouts;
         for (const auto& p : state_prims) {
@@ -982,6 +985,9 @@ void SyncInferRequest::allocate_states() {
                 concat_axis = ov::util::normalize(kv_cache_prim->concat_axis, kv_cache_shape.size());
                 compressed = kv_cache_prim->compressed;
                 has_zp_state = kv_cache_prim->get_compression_zp_inputs_num() > 0;
+                is_int4_compressed = compressed && (ov::element::Type(m_graph->get_config().get_kv_cache_precision()).bitwidth() == 4);
+                quantization_type = kv_cache_prim->quantization_attributes.quantization_type;
+                scales_zp_output_order = kv_cache_prim->quantization_attributes.scales_zp_output_order;
             } else if (const auto* read_value = dynamic_cast<const cldnn::read_value*>(p)) {
                 states_layouts = read_value->output_layouts;
             }
@@ -995,7 +1001,10 @@ void SyncInferRequest::allocate_states() {
                                                                                          states_layouts,
                                                                                          beam_axis,
                                                                                          concat_axis,
-                                                                                         has_zp_state));
+                                                                                         has_zp_state,
+                                                                                         is_int4_compressed,
+                                                                                         quantization_type,
+                                                                                         std::move(scales_zp_output_order)));
         } else if (indirect_kv_cache) {
             m_variables.emplace(vi.first, std::make_shared<VariableStateIndirectKVCache>(vi.second, m_context, m_shape_predictor, beam_axis, concat_axis));
         } else {
