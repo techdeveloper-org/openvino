@@ -303,6 +303,23 @@ void pre_load_transform(const std::shared_ptr<ov::Model>& model, const ov::AnyMa
     }
     model->validate_nodes_and_infer_types();
 }
+/**
+ * @brief Determines whether a model is a stateful dynamic-shape LLM suitable for LLMCompiledModel.
+ * @param model OpenVINO model to inspect.
+ * @return true if the model has state variables, dynamic shapes, and an input_ids parameter.
+ */
+bool is_stateful_dynamic_llm(const std::shared_ptr<const ov::Model>& model) {
+    if (!model || model->get_variables().empty() || !model->is_dynamic()) {
+        return false;
+    }
+    for (const auto& param : model->get_parameters()) {
+        if (param->get_friendly_name() == "input_ids" ||
+            param->output(0).get_names().count("input_ids") > 0) {
+            return true;
+        }
+    }
+    return false;
+}
 }  // anonymous namespace
 
 std::shared_ptr<ov::npuw::ICompiledModel> ov::npuw::ICompiledModel::create(
@@ -325,7 +342,9 @@ std::shared_ptr<ov::npuw::ICompiledModel> ov::npuw::ICompiledModel::create(
     config.erase(ov::cache_dir.name());
 
     const bool flux2_requested = properties.count(use_flux2_key) && properties.at(use_flux2_key).as<bool>() == true;
-    const bool llm_requested = properties.count(use_llm_key) && properties.at(use_llm_key).as<bool>() == true;
+    const bool llm_explicitly_set = properties.count(use_llm_key) > 0;
+    const bool llm_explicitly_disabled = llm_explicitly_set && properties.at(use_llm_key).as<bool>() == false;
+    const bool llm_requested = llm_explicitly_set && properties.at(use_llm_key).as<bool>() == true;
     const bool pa_requested = properties.count(use_pa_key) && properties.at(use_pa_key).as<bool>() == true;
     const bool kokoro_requested = properties.count(use_kokoro_key) && properties.at(use_kokoro_key).as<bool>() == true;
 
@@ -335,6 +354,9 @@ std::shared_ptr<ov::npuw::ICompiledModel> ov::npuw::ICompiledModel::create(
     // Auto-detect GQA models unless NPUW_GQA=NO or another front-end was explicitly requested.
     const bool gqa_detected = !gqa_explicitly_disabled && !flux2_requested && !llm_requested && !pa_requested &&
                               !kokoro_requested && ov::npuw::GQACompiledModel::supports(model);
+    // Auto-detect stateful dynamic-shape LLMs unless NPUW_LLM=NO or another front-end was selected.
+    const bool llm_detected = !llm_explicitly_disabled && !flux2_requested && !gqa_requested && !gqa_detected &&
+                              !pa_requested && !kokoro_requested && is_stateful_dynamic_llm(model);
 
     if (flux2_requested) {
         LOG_INFO("ov::npuw::Flux2CompiledModel will be created.");
@@ -342,8 +364,12 @@ std::shared_ptr<ov::npuw::ICompiledModel> ov::npuw::ICompiledModel::create(
     } else if (gqa_requested || gqa_detected) {
         LOG_INFO("ov::npuw::GQACompiledModel will be created.");
         compiled_model = std::make_shared<ov::npuw::GQACompiledModel>(model, plugin, config);
-    } else if (llm_requested) {
-        LOG_INFO("ov::npuw::LLMCompiledModel will be created.");
+    } else if (llm_requested || llm_detected) {
+        if (llm_detected && !llm_requested) {
+            LOG_INFO("Auto-detected stateful dynamic LLM; routing to ov::npuw::LLMCompiledModel.");
+        } else {
+            LOG_INFO("ov::npuw::LLMCompiledModel will be created.");
+        }
         auto llm_compiled_model = std::make_shared<ov::npuw::LLMCompiledModel>(model, plugin, config);
         const auto scoring_tags = ov::npuw::batched::scoring_tags(config);
         if (scoring_tags.text_rerank || scoring_tags.text_embed) {

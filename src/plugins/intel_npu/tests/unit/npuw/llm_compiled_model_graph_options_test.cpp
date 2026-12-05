@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "llm_test_helpers.hpp"
+#include "partitioning/traits.hpp"
 #include "openvino/op/constant.hpp"
 #include "openvino/op/divide.hpp"
 #include "openvino/op/slice.hpp"
@@ -408,6 +409,17 @@ TEST(HybridModelBuilderTest, LFM2ModelConvertsToStateless) {
         EXPECT_TRUE(has_input("past_key_values." + idx + ".key"));
         EXPECT_TRUE(has_output("present." + idx + ".key"));
     }
+}
+
+TEST(NPUWDynamicShapeGuardTest, IsTinyScalarHandlesDynamicAndStaticNodes) {
+    auto dyn_param = std::make_shared<ov::op::v0::Parameter>(ov::element::f32, ov::PartialShape{1, -1});
+    EXPECT_FALSE(ov::npuw::partitioning::traits::is_tiny_scalar(dyn_param));
+
+    auto tiny_const = ov::op::v0::Constant::create(ov::element::f32, ov::Shape{1, 4}, {1.f, 2.f, 3.f, 4.f});
+    EXPECT_TRUE(ov::npuw::partitioning::traits::is_tiny_scalar(tiny_const));
+
+    auto large_const = ov::op::v0::Constant::create(ov::element::f32, ov::Shape{4, 8}, std::vector<float>(32, 1.f));
+    EXPECT_FALSE(ov::npuw::partitioning::traits::is_tiny_scalar(large_const));
 }
 
 }  // namespace

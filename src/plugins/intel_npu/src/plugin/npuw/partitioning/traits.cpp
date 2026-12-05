@@ -24,7 +24,11 @@ bool partitioning::traits::is_tiny_scalar(const std::shared_ptr<ov::Node>& node)
     if (!ov::op::util::is_constant(node)) {
         return false;
     }
-    return is_tiny_shape(node->output(0).get_shape());
+    const auto& pshape = node->output(0).get_partial_shape();
+    if (!pshape.is_static()) {
+        return false;
+    }
+    return is_tiny_shape(pshape.to_shape());
 }
 
 }  // namespace npuw

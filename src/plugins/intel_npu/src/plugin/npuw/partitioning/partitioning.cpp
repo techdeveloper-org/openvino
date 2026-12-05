@@ -1423,7 +1423,11 @@ void Partitioner::saveTinyConstants(const std::string& func_name) {
     for (auto&& op_node : model_group.front()->get_ordered_ops()) {
         for (auto&& iport : op_node->inputs()) {
             auto node = iport.get_source_output().get_node_shared_ptr();
-            const auto& shape = node->output(0).get_shape();
+            const auto& pshape = node->output(0).get_partial_shape();
+            if (!pshape.is_static()) {
+                continue;
+            }
+            const auto& shape = pshape.to_shape();
             if (ov::npuw::partitioning::traits::is_tiny_scalar(node)) {
                 LOG_DEBUG("[KEEP] " << node->get_friendly_name() << "/" << shape
                                     << ": It is safe to keep this bank in function");
@@ -1874,6 +1878,9 @@ void Partitioner::identifySpatialRange(ov::npuw::Function& f) {
     NPUW_ASSERT(f_results.size() > 0);
 
     const auto& f_result_0 = f_results.front();
+    if (!f_result_0->get_output_partial_shape(0).is_static()) {
+        return;
+    }
     const auto& f_result_0_shape = f_result_0->get_shape();
 
     if (f_result_0_shape.size() != 3) {
@@ -1885,6 +1892,9 @@ void Partitioner::identifySpatialRange(ov::npuw::Function& f) {
     }
 
     for (auto&& f_result_i : f_results) {
+        if (!f_result_i->get_output_partial_shape(0).is_static()) {
+            return;
+        }
         // Yes, it will also compare r[0] vs r[0]
         const auto& f_result_i_shape = f_result_i->get_shape();
         if (f_result_0_shape.size() != f_result_i_shape.size()) {
@@ -1908,6 +1918,9 @@ void Partitioner::identifySpatialRange(ov::npuw::Function& f) {
 
     for (std::size_t i = 0u; i < f._param_offset; i++) {
         const auto& f_param = f_params[i];
+        if (!f_param->get_partial_shape().is_static()) {
+            continue;
+        }
         const auto& f_param_dims = f_param->get_shape();
 
         auto spatial_dim_iter = std::find(f_param_dims.begin(), f_param_dims.end(), spatial._range);
