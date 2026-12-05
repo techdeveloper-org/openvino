@@ -6,6 +6,8 @@
 
 #include <ze_graph_ext.h>
 
+#include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -144,5 +146,19 @@ IODescriptor createIODescriptorFromLevelZero(uint32_t indexUsedByDriver,
 
 // Parse the result string of query from format <name_0><name_1><name_2> to unordered_set of string
 std::unordered_set<std::string> parseQueryResult(std::vector<char>& data);
+
+/**
+ * @brief Serializes and retries Level Zero graph creation on transient driver errors with exponential backoff.
+ *
+ * @param createFn Callable invoking Level Zero graph creation and writing the resulting handle.
+ * @param graphHandle Output graph handle reset to nullptr before each attempt.
+ * @param logger Logger instance used to report transient retry warnings.
+ * @param initialBackoff Initial delay before the first retry; doubled on each subsequent attempt.
+ * @returns The final Level Zero result code from createFn.
+ */
+ze_result_t createGraphWithRetry(const std::function<ze_result_t(ze_graph_handle_t*)>& createFn,
+                                 ze_graph_handle_t& graphHandle,
+                                 const Logger& logger,
+                                 std::chrono::milliseconds initialBackoff = std::chrono::milliseconds{50});
 
 }  // namespace intel_npu

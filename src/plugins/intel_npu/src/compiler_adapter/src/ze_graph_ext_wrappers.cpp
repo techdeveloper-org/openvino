@@ -4,8 +4,11 @@
 
 #include "ze_graph_ext_wrappers.hpp"
 
+#include <chrono>
 #include <cstring>
+#include <mutex>
 #include <string_view>
+#include <thread>
 
 #include "intel_npu/prefix.hpp"
 #include "intel_npu/utils/utils.hpp"
@@ -35,6 +38,23 @@ std::string safeStringFromFixedBuffer(const char* buffer,
                        "-byte buffer");
     }
     return std::string(buffer);
+}
+
+/**
+ * @brief Checks whether a Level Zero graph creation error is transient and safe to retry.
+ *
+ * @param result Level Zero status code returned by pfnCreate2.
+ * @returns True if the error is retryable, false otherwise.
+ */
+bool isRetryableGraphCreateError(const ze_result_t result) {
+    switch (result) {
+    case ZE_RESULT_ERROR_INVALID_NULL_POINTER:
+    case ZE_RESULT_NOT_READY:
+    case ZE_RESULT_ERROR_HANDLE_OBJECT_IN_USE:
+        return true;
+    default:
+        return false;
+    }
 }
 }  // namespace
 
@@ -482,10 +502,15 @@ GraphDescriptor ZeGraphExtWrappers::getGraphDescriptor(SerializedIR serializedIR
                               flags};
 
     _logger.debug("getGraphDescriptor - perform pfnCreate2");
-    auto result = _zeroInitStruct->getGraphDdiTable().pfnCreate2(_zeroInitStruct->getContext(),
-                                                                 _zeroInitStruct->getDevice(),
-                                                                 &desc,
-                                                                 &graphHandle);
+    auto result = createGraphWithRetry(
+        [&](ze_graph_handle_t* handle) {
+            return _zeroInitStruct->getGraphDdiTable().pfnCreate2(_zeroInitStruct->getContext(),
+                                                                  _zeroInitStruct->getDevice(),
+                                                                  &desc,
+                                                                  handle);
+        },
+        graphHandle,
+        _logger);
     if (result != ZE_RESULT_SUCCESS) {
         OPENVINO_THROW("Compilation failed. Level0 pfnCreate2 result: ",
                        ze_result_to_string(result),
@@ -524,10 +549,15 @@ GraphDescriptor ZeGraphExtWrappers::getGraphDescriptor(const void* blobData, siz
                               flags};
 
     _logger.debug("getGraphDescriptor - perform pfnCreate2");
-    auto result = _zeroInitStruct->getGraphDdiTable().pfnCreate2(_zeroInitStruct->getContext(),
-                                                                 _zeroInitStruct->getDevice(),
-                                                                 &desc,
-                                                                 &graphHandle);
+    auto result = createGraphWithRetry(
+        [&](ze_graph_handle_t* handle) {
+            return _zeroInitStruct->getGraphDdiTable().pfnCreate2(_zeroInitStruct->getContext(),
+                                                                  _zeroInitStruct->getDevice(),
+                                                                  &desc,
+                                                                  handle);
+        },
+        graphHandle,
+        _logger);
     THROW_ON_FAIL_FOR_LEVELZERO_EXT("pfnCreate2", result, _zeroInitStruct->getGraphDdiTable());
 
     return GraphDescriptor{graphHandle, setPersistentFlag};
@@ -827,6 +857,42 @@ void ZeGraphExtWrappers::evict_memory(const GraphDescriptor& graphDescriptor) co
     THROW_ON_FAIL_FOR_LEVELZERO_EXT("pfnEvict",
                                     _zeroInitStruct->getGraphDdiTable().pfnEvict(graphDescriptor._handle),
                                     _zeroInitStruct->getGraphDdiTable());
+}
+
+ze_result_t createGraphWithRetry(const std::function<ze_result_t(ze_graph_handle_t*)>& createFn,
+                                 ze_graph_handle_t& graphHandle,
+                                 const Logger& logger,
+                                 std::chrono::milliseconds initialBackoff) {
+    static std::mutex graphCreateMutex;
+    std::lock_guard<std::mutex> lock(graphCreateMutex);
+
+    constexpr uint32_t kMaxGraphCreateRetries = 3;
+    ze_result_t result = ZE_RESULT_SUCCESS;
+
+    for (uint32_t attempt = 0; attempt <= kMaxGraphCreateRetries; ++attempt) {
+        graphHandle = nullptr;
+        result = createFn(&graphHandle);
+        if (result == ZE_RESULT_SUCCESS) {
+            return result;
+        }
+        graphHandle = nullptr;
+        if (!isRetryableGraphCreateError(result)) {
+            return result;
+        }
+
+        if (attempt < kMaxGraphCreateRetries) {
+            const auto backoff = initialBackoff * (1u << attempt);
+            logger.warning("pfnCreate2 failed with transient error %s (0x%x); retrying (%u/%u) after %lld ms",
+                           ze_result_to_string(result).c_str(),
+                           static_cast<uint32_t>(result),
+                           attempt + 1,
+                           kMaxGraphCreateRetries,
+                           static_cast<long long>(backoff.count()));
+            std::this_thread::sleep_for(backoff);
+        }
+    }
+
+    return result;
 }
 
 }  // namespace intel_npu

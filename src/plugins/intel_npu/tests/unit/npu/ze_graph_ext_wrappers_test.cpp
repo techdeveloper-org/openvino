@@ -7,10 +7,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <optional>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "common_test_utils/test_assertions.hpp"
 
@@ -199,4 +203,119 @@ TEST(ZeGraphExtWrappersTest, AcceptsFullCapacityNameWithTrailingNul) {
 
     const auto descriptor = intel_npu::createIODescriptorFromLevelZero(kArgumentIndex, arg, std::nullopt);
     EXPECT_EQ(descriptor.nameFromCompiler.size(), sizeof(arg.name) - 1);
+}
+
+TEST(ZeGraphExtWrappersTest, CreateGraphWithRetrySucceedsAfterTransientNullPointer) {
+    intel_npu::Logger logger("ZeGraphExtWrappersTest", ov::log::Level::NO);
+    int dirtyStorage = 0;
+    int sentinelStorage = 0;
+    auto* dirtyHandle = reinterpret_cast<ze_graph_handle_t>(&dirtyStorage);
+    auto* sentinel = reinterpret_cast<ze_graph_handle_t>(&sentinelStorage);
+
+    ze_graph_handle_t handle = nullptr;
+    int attempts = 0;
+    const ze_result_t result = intel_npu::createGraphWithRetry(
+        [&](ze_graph_handle_t* outHandle) {
+            ++attempts;
+            if (attempts == 1) {
+                return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
+            }
+            if (attempts == 2) {
+                *outHandle = dirtyHandle;
+                return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
+            }
+            EXPECT_EQ(*outHandle, nullptr);
+            *outHandle = sentinel;
+            return ZE_RESULT_SUCCESS;
+        },
+        handle,
+        logger,
+        std::chrono::milliseconds{0});
+
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_EQ(attempts, 3);
+    EXPECT_EQ(handle, sentinel);
+}
+
+TEST(ZeGraphExtWrappersTest, CreateGraphWithRetryReturnsErrorAfterExhaustingRetries) {
+    intel_npu::Logger logger("ZeGraphExtWrappersTest", ov::log::Level::NO);
+    ze_graph_handle_t handle = nullptr;
+    int attempts = 0;
+
+    const ze_result_t result = intel_npu::createGraphWithRetry(
+        [&](ze_graph_handle_t*) {
+            ++attempts;
+            return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
+        },
+        handle,
+        logger,
+        std::chrono::milliseconds{0});
+
+    EXPECT_EQ(result, ZE_RESULT_ERROR_INVALID_NULL_POINTER);
+    EXPECT_EQ(attempts, 4);
+    EXPECT_EQ(handle, nullptr);
+}
+
+TEST(ZeGraphExtWrappersTest, CreateGraphWithRetryFailsFastOnNonRetryableError) {
+    intel_npu::Logger logger("ZeGraphExtWrappersTest", ov::log::Level::NO);
+    ze_graph_handle_t handle = nullptr;
+    int attempts = 0;
+
+    const ze_result_t result = intel_npu::createGraphWithRetry(
+        [&](ze_graph_handle_t*) {
+            ++attempts;
+            return ZE_RESULT_ERROR_INVALID_ARGUMENT;
+        },
+        handle,
+        logger,
+        std::chrono::milliseconds{0});
+
+    EXPECT_EQ(result, ZE_RESULT_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(attempts, 1);
+}
+
+TEST(ZeGraphExtWrappersTest, CreateGraphWithRetrySerializesConcurrentCalls) {
+    constexpr int kThreadCount = 8;
+    intel_npu::Logger logger("ZeGraphExtWrappersTest", ov::log::Level::NO);
+    std::atomic<int> inFlight{0};
+    std::atomic<int> maxInFlight{0};
+    std::vector<ze_result_t> results(kThreadCount, ZE_RESULT_ERROR_UNINITIALIZED);
+    std::vector<std::thread> threads;
+    threads.reserve(kThreadCount);
+
+    for (int i = 0; i < kThreadCount; ++i) {
+        threads.emplace_back([&, i]() {
+            ze_graph_handle_t handle = nullptr;
+            int attempts = 0;
+            results[i] = intel_npu::createGraphWithRetry(
+                [&](ze_graph_handle_t* outHandle) {
+                    const int current = inFlight.fetch_add(1, std::memory_order_acq_rel) + 1;
+                    int prevMax = maxInFlight.load(std::memory_order_relaxed);
+                    while (current > prevMax &&
+                           !maxInFlight.compare_exchange_weak(prevMax, current, std::memory_order_acq_rel)) {
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+                    inFlight.fetch_sub(1, std::memory_order_acq_rel);
+
+                    ++attempts;
+                    if (attempts == 1) {
+                        return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
+                    }
+                    *outHandle = reinterpret_cast<ze_graph_handle_t>(&results[i]);
+                    return ZE_RESULT_SUCCESS;
+                },
+                handle,
+                logger,
+                std::chrono::milliseconds{0});
+        });
+    }
+
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    EXPECT_EQ(maxInFlight.load(), 1);
+    for (int i = 0; i < kThreadCount; ++i) {
+        EXPECT_EQ(results[i], ZE_RESULT_SUCCESS);
+    }
 }
