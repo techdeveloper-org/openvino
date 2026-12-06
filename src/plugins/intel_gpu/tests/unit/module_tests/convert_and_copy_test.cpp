@@ -9,6 +9,7 @@
 #include "intel_gpu/graph/serialization/binary_buffer.hpp"
 #include "intel_gpu/graph/tensor_conversion.hpp"
 #include "intel_gpu/plugin/common_utils.hpp"
+#include "intel_gpu/plugin/multi_tensor_variable_state.hpp"
 #include "intel_gpu/plugin/remote_context.hpp"
 #include "intel_gpu/plugin/remote_tensor.hpp"
 #include "intel_gpu/plugin/usm_host_tensor.hpp"
@@ -902,4 +903,64 @@ TEST(convert_and_copy_gpu_test, imported_tensor_conversion_kernel_runs_without_r
         layout{ov::Shape{2, 3}, data_types::f16, format::bfyx}, allocation_type::usm_device);
     check_async_values<float, ov::float16>(imported_executor, source, values, destination, stream,
                                           source->get_impl()->get_original_memory());
+}
+
+TEST(convert_and_copy_gpu_test, compressed_kv_cache_set_and_get_state_roundtrip) {
+    auto& engine = get_test_engine();
+    auto context = std::make_shared<RemoteContextImpl>("GPU", std::vector<cldnn::device::ptr>{engine.get_device()});
+    auto shape_predictor = std::make_shared<cldnn::ShapePredictor>(&engine, cldnn::ShapePredictor::Settings{});
+
+    const ov::Shape full_shape{1, 2, 3, 8};
+    const ov::Shape int4_kv_shape{1, 2, 3, 4};
+    const ov::Shape interleaved_scale_shape{1, 2, 3, 2};
+    const std::vector<cldnn::layout> layouts = {
+        cldnn::layout(ov::PartialShape{1, 2, -1, 4}, data_types::i8, format::bfyx),
+        cldnn::layout(ov::PartialShape{1, 2, -1, 2}, data_types::f16, format::bfyx),
+    };
+
+    VariableStateInfo info("kv_comp_test", layouts[0], ov::element::f16);
+    VariableStateIndirectKVCacheCompressed state(
+        info,
+        context,
+        shape_predictor,
+        layouts,
+        0,
+        2,
+        false,
+        true,
+        ov::op::internal::DynamicQuantize::QuantizationType::Asymmetric,
+        {});
+
+    auto src_tensor = ov::make_tensor(ov::element::f16, full_shape);
+    auto* src_ptr = src_tensor->data<ov::float16>();
+    for (size_t i = 0; i < ov::shape_size(full_shape); ++i) {
+        src_ptr[i] = ov::float16(static_cast<float>(i % 7) * 0.25f - 0.5f);
+    }
+
+    ASSERT_NO_THROW(state.set_state(ov::SoPtr<ov::ITensor>(src_tensor)));
+    EXPECT_TRUE(state.is_set());
+
+    auto dst_tensor = state.get_state();
+    ASSERT_EQ(dst_tensor->get_shape(), full_shape);
+    ASSERT_EQ(dst_tensor->get_element_type(), ov::element::f16);
+    const auto* dst_ptr = dst_tensor->data<ov::float16>();
+    for (size_t i = 0; i < ov::shape_size(full_shape); ++i) {
+        EXPECT_NEAR(static_cast<float>(dst_ptr[i]), static_cast<float>(src_ptr[i]), 0.15f);
+    }
+
+    const ov::Shape shrunk_shape{1, 2, 1, 8};
+    auto shrunk_tensor = ov::make_tensor(ov::element::f16, shrunk_shape);
+    auto* shrunk_ptr = shrunk_tensor->data<ov::float16>();
+    for (size_t i = 0; i < ov::shape_size(shrunk_shape); ++i) {
+        shrunk_ptr[i] = ov::float16(static_cast<float>(i) * 0.1f);
+    }
+    ASSERT_NO_THROW(state.set_state(ov::SoPtr<ov::ITensor>(shrunk_tensor)));
+    auto shrunk_out = state.get_state();
+    ASSERT_EQ(shrunk_out->get_shape(), shrunk_shape);
+    const auto* shrunk_out_ptr = shrunk_out->data<ov::float16>();
+    for (size_t i = 0; i < ov::shape_size(shrunk_shape); ++i) {
+        EXPECT_NEAR(static_cast<float>(shrunk_out_ptr[i]), static_cast<float>(shrunk_ptr[i]), 0.15f);
+    }
+    (void)int4_kv_shape;
+    (void)interleaved_scale_shape;
 }

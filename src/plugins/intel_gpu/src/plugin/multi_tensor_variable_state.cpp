@@ -19,7 +19,9 @@
 #include "intel_gpu/runtime/layout.hpp"
 #include "intel_gpu/runtime/debug_configuration.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -218,6 +220,49 @@ void write_element_from_float(uint8_t* base, size_t elem_idx, ov::element::Type 
     }
 }
 
+/**
+ * @brief Creates an unpadded bfyx layout while preserving dynamic dimension padding masks.
+ * @param shape Target static tensor shape.
+ * @param dt Element data type for the layout.
+ * @param existing_layout Existing state layout whose dynamic mask is preserved.
+ * @return Constructed cldnn::layout with zero explicit padding.
+ */
+cldnn::layout make_unpadded_bfyx_layout(const ov::Shape& shape,
+                                        ov::element::Type dt,
+                                        const cldnn::layout& existing_layout) {
+    auto dyn_mask = existing_layout.data_padding._dynamic_dims_mask;
+    return cldnn::layout(ov::PartialShape(shape),
+                         dt,
+                         cldnn::format::bfyx,
+                         cldnn::padding(std::vector<ov::Dimension::value_type>(shape.size(), 0),
+                                        std::vector<ov::Dimension::value_type>(shape.size(), 0),
+                                        dyn_mask));
+}
+
+/**
+ * @brief Writes a quantized integer value into a byte buffer for i8 or u8 element types.
+ * @param base Destination byte buffer.
+ * @param elem_idx Element index in the destination buffer.
+ * @param type Target quantized element type (i8 or u8).
+ * @param value Quantized integer value to store.
+ */
+void write_quantized_element(uint8_t* base, size_t elem_idx, ov::element::Type type, int32_t value) {
+    switch (type) {
+    case ov::element::i8: {
+        const auto clamped = static_cast<int8_t>(std::clamp(value, -128, 127));
+        std::memcpy(base + elem_idx * sizeof(int8_t), &clamped, sizeof(int8_t));
+        break;
+    }
+    case ov::element::u8: {
+        const auto clamped = static_cast<uint8_t>(std::clamp(value, 0, 255));
+        std::memcpy(base + elem_idx * sizeof(uint8_t), &clamped, sizeof(uint8_t));
+        break;
+    }
+    default:
+        OPENVINO_THROW("[GPU] Unsupported quantized element type for compressed KV-cache write: ", type);
+    }
+}
+
 }  // namespace
 
 VariableStateIndirectKVCacheCompressed::VariableStateIndirectKVCacheCompressed(
@@ -278,7 +323,209 @@ bool VariableStateIndirectKVCacheCompressed::has_zp_state() const {
 }
 
 void VariableStateIndirectKVCacheCompressed::set_state(const ov::SoPtr<ov::ITensor>& state) {
-    OPENVINO_THROW("[GPU] set_state API is supported only when KV-cache compression is disabled");
+    OPENVINO_ASSERT(state != nullptr, "[GPU] Input state tensor is null");
+    const auto& in_shape = state->get_shape();
+    OPENVINO_ASSERT(in_shape.size() == 4,
+                    "[GPU] Compressed KV-cache set_state expects 4D tensor, got ",
+                    in_shape.size(),
+                    "D");
+    OPENVINO_ASSERT(m_beam_axis < 4 && m_concat_axis < 4,
+                    "[GPU] Invalid KV-cache axes: beam_axis=",
+                    m_beam_axis,
+                    ", concat_axis=",
+                    m_concat_axis);
+
+    if (!m_scales_zp_output_order.empty()) {
+        OPENVINO_ASSERT(m_scales_zp_output_order.size() == 4,
+                        "[GPU] Expected 4D scales_zp_output_order, got size ",
+                        m_scales_zp_output_order.size());
+        for (const auto axis : m_scales_zp_output_order) {
+            OPENVINO_ASSERT(axis < 4, "[GPU] Invalid axis in scales_zp_output_order: ", axis);
+        }
+    }
+
+    auto kv_shape = in_shape;
+    if (m_is_int4_compressed) {
+        OPENVINO_ASSERT(in_shape.back() % 2 == 0,
+                        "[GPU] INT4 compressed KV-cache expects even inner dimension, got ",
+                        in_shape.back());
+        kv_shape.back() /= 2;
+    }
+
+    ov::Shape scale_base_shape = kv_shape;
+    scale_base_shape[3] = 1;
+    ov::Shape scale_shape = scale_base_shape;
+    if (!m_scales_zp_output_order.empty()) {
+        for (size_t i = 0; i < 4; ++i) {
+            scale_shape[i] = scale_base_shape[m_scales_zp_output_order[i]];
+        }
+    }
+    const ov::Shape zp_shape = scale_shape;
+
+    const bool is_asymmetric = m_quantization_type == ov::op::internal::DynamicQuantize::QuantizationType::Asymmetric;
+    if (is_asymmetric && !m_has_zp_state) {
+        const size_t combine_axis = m_scales_zp_output_order.empty() ? 3 : m_scales_zp_output_order[3];
+        scale_shape[combine_axis] *= 2;
+    }
+
+    const auto& kv_state = m_hidden_states[0];
+    const auto& scale_state = get_compression_scale_state();
+    const ov::element::Type kv_dt = kv_state->get_layout().data_type;
+    const ov::element::Type scale_dt = scale_state->get_layout().data_type;
+
+    const auto kv_layout = make_unpadded_bfyx_layout(kv_shape, kv_dt, kv_state->get_layout());
+    const auto scale_layout = make_unpadded_bfyx_layout(scale_shape, scale_dt, scale_state->get_layout());
+    kv_state->set_layout(kv_layout);
+    scale_state->set_layout(scale_layout);
+
+    cldnn::layout zp_layout;
+    ov::element::Type zp_dt = ov::element::dynamic;
+    if (m_has_zp_state) {
+        const auto& zp_state = get_compression_zp_state();
+        zp_dt = zp_state->get_layout().data_type;
+        zp_layout = make_unpadded_bfyx_layout(zp_shape, zp_dt, zp_state->get_layout());
+        zp_state->set_layout(zp_layout);
+    }
+
+    const cldnn::layout bt_layout(get_beam_table_shape(kv_shape), ov::element::i32, cldnn::format::bfyx);
+    m_hidden_states[1]->reset();
+    m_hidden_states[1]->set_layout(bt_layout);
+
+    if (ov::shape_size(in_shape) == 0) {
+        kv_state->set();
+        scale_state->set();
+        if (m_has_zp_state) {
+            get_compression_zp_state()->set();
+        }
+        set();
+        return;
+    }
+
+    auto& stream = m_context->get_engine().get_service_stream();
+    auto kv_mem = kv_state->get_memory();
+    auto scale_mem = scale_state->get_memory();
+    OPENVINO_ASSERT(kv_mem != nullptr && scale_mem != nullptr,
+                    "[GPU] Compressed KV-cache state memory allocation failed");
+
+    cldnn::mem_lock<uint8_t, cldnn::mem_lock_type::write> kv_lock(kv_mem, stream);
+    cldnn::mem_lock<uint8_t, cldnn::mem_lock_type::write> scale_lock(scale_mem, stream);
+
+    std::optional<cldnn::mem_lock<uint8_t, cldnn::mem_lock_type::write>> zp_lock;
+    if (m_has_zp_state) {
+        auto zp_mem = get_compression_zp_state()->get_memory();
+        OPENVINO_ASSERT(zp_mem != nullptr, "[GPU] Compression zero-point memory allocation failed");
+        zp_lock.emplace(zp_mem, stream);
+    }
+
+    const auto* src = static_cast<const uint8_t*>(state->data());
+    const ov::element::Type in_type = state->get_element_type();
+
+    const float q_min = m_is_int4_compressed ? 0.0f : (kv_dt == ov::element::u8 ? 0.0f : -128.0f);
+    const float q_max = m_is_int4_compressed ? 15.0f : (kv_dt == ov::element::u8 ? 255.0f : 127.0f);
+    const float sym_q_max = m_is_int4_compressed ? 7.0f : 127.0f;
+
+    for (size_t b = 0; b < kv_shape[0]; ++b) {
+        for (size_t f = 0; f < kv_shape[1]; ++f) {
+            for (size_t y = 0; y < kv_shape[2]; ++y) {
+                const size_t in_row_base = ((b * in_shape[1] + f) * in_shape[2] + y) * in_shape[3];
+
+                float min_val = read_element_as_float(src, in_row_base, in_type);
+                float max_val = min_val;
+                for (size_t d = 1; d < in_shape[3]; ++d) {
+                    const float val = read_element_as_float(src, in_row_base + d, in_type);
+                    min_val = std::min(min_val, val);
+                    max_val = std::max(max_val, val);
+                }
+
+                float scale = 1.0f;
+                float zp = 0.0f;
+                if (is_asymmetric) {
+                    const bool integer_zp = m_has_zp_state && (zp_dt == ov::element::i8 || zp_dt == ov::element::u8);
+                    if (integer_zp) {
+                        min_val = std::min(min_val, 0.0f);
+                        max_val = std::max(max_val, 0.0f);
+                    }
+                    const float range = max_val - min_val;
+                    scale = range > 0.0f ? range / (q_max - q_min) : 1.0f;
+                    zp = q_min - min_val / scale;
+                    if (integer_zp) {
+                        zp = std::clamp(std::round(zp), q_min, q_max);
+                    }
+                } else {
+                    const float abs_max = std::max(std::abs(min_val), std::abs(max_val));
+                    scale = abs_max > 0.0f ? abs_max / sym_q_max : 1.0f;
+                }
+
+                const std::array<size_t, 4> base_scale_coords = {b, f, y, 0};
+                std::vector<ov::Dimension::value_type> scale_coords = {
+                    static_cast<ov::Dimension::value_type>(base_scale_coords[0]),
+                    static_cast<ov::Dimension::value_type>(base_scale_coords[1]),
+                    static_cast<ov::Dimension::value_type>(base_scale_coords[2]),
+                    static_cast<ov::Dimension::value_type>(base_scale_coords[3])};
+                if (!m_scales_zp_output_order.empty()) {
+                    for (size_t i = 0; i < 4; ++i) {
+                        scale_coords[i] =
+                            static_cast<ov::Dimension::value_type>(base_scale_coords[m_scales_zp_output_order[i]]);
+                    }
+                }
+
+                const cldnn::tensor scale_tensor(cldnn::format::bfyx,
+                                                 scale_coords,
+                                                 static_cast<ov::Dimension::value_type>(0));
+                const size_t scale_offset = scale_layout.get_linear_offset(scale_tensor);
+                write_element_from_float(scale_lock.data(), scale_offset, scale_dt, scale);
+
+                if (is_asymmetric) {
+                    if (m_has_zp_state) {
+                        const size_t zp_offset = zp_layout.get_linear_offset(scale_tensor);
+                        if (zp_dt == ov::element::i8 || zp_dt == ov::element::u8) {
+                            write_quantized_element(zp_lock->data(), zp_offset, zp_dt, static_cast<int32_t>(zp));
+                        } else {
+                            write_element_from_float(zp_lock->data(), zp_offset, zp_dt, zp);
+                        }
+                    } else {
+                        // InterleavedScalesZP stores [scale, zp] pairs contiguously in scale_mem
+                        write_element_from_float(scale_lock.data(), scale_offset + 1, scale_dt, zp);
+                    }
+                }
+
+                std::vector<ov::Dimension::value_type> kv_coords = {
+                    static_cast<ov::Dimension::value_type>(b),
+                    static_cast<ov::Dimension::value_type>(f),
+                    static_cast<ov::Dimension::value_type>(y),
+                    0};
+
+                for (size_t x = 0; x < kv_shape[3]; ++x) {
+                    kv_coords[3] = static_cast<ov::Dimension::value_type>(x);
+                    const cldnn::tensor kv_tensor(cldnn::format::bfyx,
+                                                  kv_coords,
+                                                  static_cast<ov::Dimension::value_type>(0));
+                    const size_t kv_offset = kv_layout.get_linear_offset(kv_tensor);
+
+                    if (m_is_int4_compressed) {
+                        const float v_lo = read_element_as_float(src, in_row_base + 2 * x, in_type);
+                        const float v_hi = read_element_as_float(src, in_row_base + 2 * x + 1, in_type);
+                        const auto q_lo =
+                            static_cast<uint8_t>(std::clamp(std::round(v_lo / scale + zp), 0.0f, 15.0f));
+                        const auto q_hi =
+                            static_cast<uint8_t>(std::clamp(std::round(v_hi / scale + zp), 0.0f, 15.0f));
+                        kv_lock[kv_offset] = static_cast<uint8_t>((q_hi << 4) | (q_lo & 0x0Fu));
+                    } else {
+                        const float v = read_element_as_float(src, in_row_base + x, in_type);
+                        const auto q = static_cast<int32_t>(std::clamp(std::round(v / scale + zp), q_min, q_max));
+                        write_quantized_element(kv_lock.data(), kv_offset, kv_dt, q);
+                    }
+                }
+            }
+        }
+    }
+
+    kv_state->set();
+    scale_state->set();
+    if (m_has_zp_state) {
+        get_compression_zp_state()->set();
+    }
+    set();
 }
 
 ov::SoPtr<ov::ITensor> VariableStateIndirectKVCacheCompressed::get_state() const {
@@ -427,6 +674,49 @@ ov::SoPtr<ov::ITensor> VariableStateIndirectKVCacheCompressed::get_state() const
     }
 
     return tensor;
+}
+
+/**
+ * @brief Creates an unpadded bfyx layout while preserving dynamic dimension padding masks.
+ * @param shape Target static tensor shape.
+ * @param dt Element data type for the layout.
+ * @param existing_layout Existing state layout whose dynamic mask is preserved.
+ * @return Constructed cldnn::layout with zero explicit padding.
+ */
+cldnn::layout make_unpadded_bfyx_layout(const ov::Shape& shape,
+                                        ov::element::Type dt,
+                                        const cldnn::layout& existing_layout) {
+    auto dyn_mask = existing_layout.data_padding._dynamic_dims_mask;
+    return cldnn::layout(ov::PartialShape(shape),
+                         dt,
+                         cldnn::format::bfyx,
+                         cldnn::padding(std::vector<ov::Dimension::value_type>(shape.size(), 0),
+                                        std::vector<ov::Dimension::value_type>(shape.size(), 0),
+                                        dyn_mask));
+}
+
+/**
+ * @brief Writes a quantized integer value into a byte buffer for i8 or u8 element types.
+ * @param base Destination byte buffer.
+ * @param elem_idx Element index in the destination buffer.
+ * @param type Target quantized element type (i8 or u8).
+ * @param value Quantized integer value to store.
+ */
+void write_quantized_element(uint8_t* base, size_t elem_idx, ov::element::Type type, int32_t value) {
+    switch (type) {
+    case ov::element::i8: {
+        const auto clamped = static_cast<int8_t>(std::clamp(value, -128, 127));
+        std::memcpy(base + elem_idx * sizeof(int8_t), &clamped, sizeof(int8_t));
+        break;
+    }
+    case ov::element::u8: {
+        const auto clamped = static_cast<uint8_t>(std::clamp(value, 0, 255));
+        std::memcpy(base + elem_idx * sizeof(uint8_t), &clamped, sizeof(uint8_t));
+        break;
+    }
+    default:
+        OPENVINO_THROW("[GPU] Unsupported quantized element type for compressed KV-cache write: ", type);
+    }
 }
 
 }  // namespace ov::intel_gpu
