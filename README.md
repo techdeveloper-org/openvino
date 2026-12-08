@@ -28,6 +28,22 @@ Open-source software toolkit for optimizing and deploying deep learning models.
 Check out the [OpenVINO Cheat Sheet](https://docs.openvino.ai/2026/_static/download/OpenVINO_Quick_Start_Guide.pdf) and [Key Features](https://docs.openvino.ai/2026/about-openvino/key-features.html) for a quick reference.
 
 
+## Why This Fork (`techdeveloper-org/openvino`) vs Upstream
+
+This fork improves upon upstream OpenVINO in **build modularity, developer iteration speed, and GPU/NPU/Core reliability**:
+
+| Area | Upstream OpenVINO | This Fork (`techdeveloper-org/openvino`) |
+| :--- | :--- | :--- |
+| **Source Layout** | CPU, GPU, and NPU nested inside `src/plugins/` | Separated into top-level [`modules/cpu`](./modules/cpu), [`modules/gpu`](./modules/gpu), [`modules/npu`](./modules/npu) ([`PROJECT_STRUCTURE.md`](./PROJECT_STRUCTURE.md)) |
+| **Build Coupling** | Monolithic configure/build; changing one plugin often cascades rebuilds | Standalone `OpenVINODeveloperPackage` builds per module — editing GPU/NPU/CPU rebuilds **only that plugin** |
+| **Build Speed & Disk** | Unity/PCH batching on local repo `bin/` & `temp/` | Isolated `Ninja` + `sccache` (`20 GiB`) on `D:\ov_build\` — **0 bytes** of build artifacts in `C:` repo |
+| **Python Packaging** | Single monolithic `openvino` wheel | Modular [`packages/`](./packages) (`openvino-core`, `openvino-cpu`, `openvino-gpu`, `openvino-npu`) + `OV_PLUGINS` selector in `setup.py` |
+| **Intel GPU (`modules/gpu`)** | Upstream state handling | Supports `get_state()` & `set_state()` with **compressed KV-cache** (`c0b2d592`, `d4814aa4`) |
+| **Intel NPU (`modules/npu`)** | Upstream NPUW & Level Zero init | Auto-routes stateful dynamic LLMs + guards dynamic shapes in `npuw` partitioning (`fb570371`); serializes `pfnCreate2` & retries transient Level Zero races (`8d7995ee`) |
+| **Core & Diagnostics** | Generic IR / constant errors | Descriptive diagnostics for constant op shape/size mismatches (`8aef1831`) and disconnected IR deserializer input ports (`94da3b05`) |
+| **Windows CI** | Self-hosted / heavy CI | Dedicated `windows-latest` wheel build workflow (`build-windows-wheel`) |
+
+
 ## Installation
 
 [Get your preferred distribution of OpenVINO](https://docs.openvino.ai/2026/get-started/install-openvino.html) or use this command for quick installation:
