@@ -31,7 +31,7 @@ Checks: >
 WarningsAsErrors: '*'
 # Use clang-format for applied fixes.
 FormatStyle: file
-HeaderFilterRegex: "src/plugins/intel_gpu/(include|src)/.*\\.(h|hpp)$"
+HeaderFilterRegex: "modules/gpu/(include|src)/.*\\.(h|hpp)$"
 CheckOptions:
   - key: modernize-use-override.AllowOverrideAndFinal
     value: true

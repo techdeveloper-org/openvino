@@ -18,8 +18,8 @@ set(SKIP_CONFIG "npu_skip_func_tests.xml")
 set(SKIP_CONFIG_PATH ${CMAKE_CURRENT_SOURCE_DIR}/shared_tests_instances/${SKIP_CONFIG})
 
 list(APPEND OPTIONAL_FUNC_TESTS_INCLUDES
-      "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/compiler_adapter/include"
-      "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/include"
+      "${NPU_PLUGIN_SOURCE_DIR}/src/compiler_adapter/include"
+      "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/include"
 )
 
 list(APPEND OPTIONAL_FUNC_TESTS_LIBS openvino_npu_common openvino_npu_compiler_adapter
@@ -39,16 +39,16 @@ ov_add_test_target(
   "${CMAKE_CURRENT_SOURCE_DIR}/behavior"
   "${CMAKE_CURRENT_SOURCE_DIR}/internal"
   OBJECT_FILES
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/async_infer_request.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/compiled_model.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/compiled_model_property_manager.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/blob_source.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/metadata.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/compiler_option_support_helper.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/plugin_property_manager.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/remote_context.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/transformations.cpp"
-  "${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/plugin/src/executor.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/async_infer_request.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/compiled_model.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/compiled_model_property_manager.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/blob_source.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/metadata.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/compiler_option_support_helper.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/plugin_property_manager.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/remote_context.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/transformations.cpp"
+  "${NPU_PLUGIN_SOURCE_DIR}/src/plugin/src/executor.cpp"
   LINK_LIBRARIES
   ${OPTIONAL_FUNC_TESTS_LIBS}
   openvino::func_test_utils

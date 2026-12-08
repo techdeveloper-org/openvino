@@ -121,7 +121,7 @@ if ($Component -eq "core" -or $Component -eq "all" -or (-not (Test-Path $coreCon
 
 $pluginsToBuild = if ($Component -eq "all") { @("cpu", "gpu", "npu") } elseif ($Component -ne "core") { @($Component) } else { @() }
 foreach ($plugin in $pluginsToBuild) {
-    $pluginDir = Join-Path $RepoRoot "src\plugins\intel_$plugin"
+    $pluginDir = Join-Path $RepoRoot "modules\$plugin"
     Invoke-PresetBuild -SourceDir $pluginDir -PresetName $plugin -BuildSubDir $plugin
 }
 

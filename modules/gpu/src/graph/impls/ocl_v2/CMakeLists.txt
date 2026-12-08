@@ -62,7 +62,7 @@ set(TERNOCL_FILES "${TERNOCL_ROOT}/int2_fp16_upcvt/int2_fp16_upcvt.cl"
 foreach(f IN LISTS TERNOCL_FILES)
     if(NOT EXISTS "${f}")
         message(FATAL_ERROR "TernOCL kernel ${f} not found: run `git submodule update --init "
-                            "src/plugins/intel_gpu/thirdparty/TernOCL` or set TERNOCL_ROOT")
+                            "modules/gpu/thirdparty/TernOCL` or set TERNOCL_ROOT")
     endif()
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TERNOCL_FILES})

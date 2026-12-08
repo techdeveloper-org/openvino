@@ -57,7 +57,7 @@ target_include_directories(${TARGET_NAME}
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     PRIVATE
-        ${OpenVINO_SOURCE_DIR}/src/plugins/intel_npu/src/backend/include
+        ${NPU_PLUGIN_SOURCE_DIR}/src/backend/include
         $<TARGET_PROPERTY:openvino_npu_vm_utils,INTERFACE_INCLUDE_DIRECTORIES>
 )
 

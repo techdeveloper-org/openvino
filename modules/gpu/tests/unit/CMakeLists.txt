@@ -62,7 +62,7 @@ ov_add_test_target(
         ${CMAKE_CURRENT_SOURCE_DIR}/test_utils/
         $<TARGET_PROPERTY:openvino_intel_gpu_kernels,INTERFACE_INCLUDE_DIRECTORIES>
         $<TARGET_PROPERTY:openvino_intel_gpu_runtime,INTERFACE_INCLUDE_DIRECTORIES>
-        ${CMAKE_HOME_DIRECTORY}/src/core/reference/include/
+        ${OpenVINO_SOURCE_DIR}/src/core/reference/include/
         ${TEST_COMMON_INCLUDE_DIR}
     LINK_LIBRARIES
         openvino_intel_gpu_graph

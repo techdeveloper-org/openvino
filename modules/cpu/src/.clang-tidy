@@ -102,7 +102,7 @@ Checks: >
 WarningsAsErrors: '*'
 # Use clang-format for applied fixes
 FormatStyle: file
-HeaderFilterRegex: 'src/plugins/intel_cpu/src/.*\.h(pp)?$'
+HeaderFilterRegex: 'modules/cpu/src/.*\.h(pp)?$'
 CheckOptions:
   - key: bugprone-narrowing-conversions.IgnoreConversionFromTypes
     value: "size_t;ptrdiff_t;size_type;difference_type;value_type;uint32_t;uint64_t;unsigned long;unsigned int;ov::intel_cpu::Dim"
@@ -145,8 +145,8 @@ CheckOptions:
       .*/itt.h;
       .*/itt.hpp;
       .*/selective_build.h;
-      src/plugins/intel_cpu/src/emitters/plugin/aarch64/jit_emitter.hpp;
-      src/plugins/intel_cpu/src/emitters/plugin/aarch64/jit_emitter.cpp;
+      modules/cpu/src/emitters/plugin/aarch64/jit_emitter.hpp;
+      modules/cpu/src/emitters/plugin/aarch64/jit_emitter.cpp;
       snippets/lowered/loop_manager.hpp;
 #  Reasonable way to enforce splitting complex code into simple functions
   - key: readability-function-size.StatementThreshold

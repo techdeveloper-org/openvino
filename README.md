@@ -154,9 +154,9 @@ To avoid rebuilding the entire repository when changing a single hardware plugin
 | Component | Build Directory | CMake Preset | Python Package |
 | :--- | :--- | :--- | :--- |
 | **Core & Runtime** | `D:\ov_build\core` | `core` (root) | [`packages/openvino-core`](./packages/openvino-core) |
-| **Intel CPU Plugin** | `D:\ov_build\cpu` | `cpu` (`src/plugins/intel_cpu`) | [`packages/openvino-cpu`](./packages/openvino-cpu) |
-| **Intel GPU Plugin** | `D:\ov_build\gpu` | `gpu` (`src/plugins/intel_gpu`) | [`packages/openvino-gpu`](./packages/openvino-gpu) |
-| **Intel NPU Plugin** | `D:\ov_build\npu` | `npu` (`src/plugins/intel_npu`) | [`packages/openvino-npu`](./packages/openvino-npu) |
+| **Intel CPU Plugin** | `D:\ov_build\cpu` | `cpu` (`modules/cpu`) | [`packages/openvino-cpu`](./packages/openvino-cpu) |
+| **Intel GPU Plugin** | `D:\ov_build\gpu` | `gpu` (`modules/gpu`) | [`packages/openvino-gpu`](./packages/openvino-gpu) |
+| **Intel NPU Plugin** | `D:\ov_build\npu` | `npu` (`modules/npu`) | [`packages/openvino-npu`](./packages/openvino-npu) |
 
 ### Quick Incremental Build (Windows PowerShell)
 

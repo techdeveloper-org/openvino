@@ -84,14 +84,14 @@ endif()
 
 if(ENABLE_INTEL_CPU)
     ov_coverage_extract(INPUT "openvino" OUTPUT "intel_cpu_plugin"
-                        PATTERNS "${OV_COVERAGE_BASE_DIRECTORY}/src/plugins/intel_cpu/*")
+                        PATTERNS "${OV_COVERAGE_BASE_DIRECTORY}/modules/cpu/*")
     ov_coverage_genhtml(INFO_FILE "intel_cpu_plugin"
                         PREFIX "${OV_COVERAGE_BASE_DIRECTORY}")
 endif()
 
 if (ENABLE_INTEL_GPU)
     ov_coverage_extract(INPUT "openvino" OUTPUT "intel_gpu_plugin"
-                        PATTERNS "${OV_COVERAGE_BASE_DIRECTORY}/src/plugins/intel_gpu/*")
+                        PATTERNS "${OV_COVERAGE_BASE_DIRECTORY}/modules/gpu/*")
     ov_coverage_genhtml(INFO_FILE "intel_gpu_plugin"
                         PREFIX "${OV_COVERAGE_BASE_DIRECTORY}")
 endif()
