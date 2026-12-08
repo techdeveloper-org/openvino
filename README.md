@@ -149,6 +149,8 @@ Explore [OpenVINO Performance Benchmarks](https://docs.openvino.ai/2026/about-op
 
 ## Modular & Incremental Builds (Core / CPU / GPU / NPU)
 
+See [`PROJECT_STRUCTURE.md`](./PROJECT_STRUCTURE.md) for the full layered architecture (`src/`, `modules/`, `packages/`, `D:\ov_build\`).
+
 To avoid rebuilding the entire repository when changing a single hardware plugin (and to keep `C:` drive free of build artifacts), OpenVINO supports **isolated, incremental Ninja builds** (all build trees, outputs `D:\ov_build\out`, downloaded deps `D:\ov_build\temp`, and compiler temp `D:\ov_build\tmp` live on `D:`) and **modular Python packages** under [`packages/`](./packages):
 
 | Component | Build Directory | CMake Preset | Python Package |
