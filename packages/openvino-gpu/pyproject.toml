@@ -1,0 +1,11 @@
+[build-system]
+requires = ["setuptools>=77,<=84.2.1", "wheel<=0.48.0", "cmake<=4.4.4"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openvino-gpu"
+version = "2026.0.0.dev0"
+description = "OpenVINO(TM) Intel GPU Plugin (standalone incremental package)"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["openvino-core>=2026.0.0.dev0"]

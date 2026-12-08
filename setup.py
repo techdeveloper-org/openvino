@@ -59,6 +59,29 @@ LIBS_RPATH = "$ORIGIN" if sys.platform == "linux" else "@loader_path"
 PYTHON_EXTENSIONS_ONLY = True if os.getenv("PYTHON_EXTENSIONS_ONLY") is not None else False
 SKIP_RPATH = True if os.getenv("SKIP_RPATH") is not None else False
 CPACK_GENERATOR = os.getenv("CPACK_GENERATOR", "TGZ")
+OV_PLUGINS_ENV = os.getenv("OV_PLUGINS", "cpu,gpu,npu")
+OV_INCREMENTAL = os.getenv("OV_INCREMENTAL", "1") == "1"
+
+
+def parse_selected_plugins(plugins_spec: str) -> set:
+    """Parse OV_PLUGINS comma-separated selector into normalized plugin names.
+
+    Args:
+        plugins_spec: Comma-separated plugin list (e.g. 'cpu,gpu', 'npu', 'none', 'all').
+
+    Returns:
+        Set of enabled hardware plugin keys from {'cpu', 'gpu', 'npu'}.
+    """
+    all_plugins = {"cpu", "gpu", "npu"}
+    normalized = {item.strip().lower() for item in plugins_spec.split(",") if item.strip()}
+    if not normalized or "all" in normalized:
+        return all_plugins
+    if "none" in normalized:
+        return set()
+    return normalized & all_plugins
+
+
+SELECTED_PLUGINS = parse_selected_plugins(OV_PLUGINS_ENV)
 
 LIB_INSTALL_CFG = {
     "ie_libs": {
@@ -82,27 +105,33 @@ LIB_INSTALL_CFG = {
         "rpath": LIBS_RPATH,
         "binary_dir": OPENVINO_BINARY_DIR,
     },
-    "gpu_plugin": {
-        "name": "gpu",
-        "prefix": f"{BUILD_BASE}/libs.gpu",
-        "install_dir": OV_RUNTIME_LIBS_DIR,
-        "rpath": LIBS_RPATH,
-        "binary_dir": OPENVINO_BINARY_DIR,
-    },
-    "cpu_plugin": {
-        "name": "cpu",
-        "prefix": f"{BUILD_BASE}/libs.cpu",
-        "install_dir": OV_RUNTIME_LIBS_DIR,
-        "rpath": LIBS_RPATH,
-        "binary_dir": OPENVINO_BINARY_DIR,
-    },
-    "npu_plugin": {
-        "name": "npu",
-        "prefix": f"{BUILD_BASE}/libs.npu",
-        "install_dir": OV_RUNTIME_LIBS_DIR,
-        "rpath": LIBS_RPATH,
-        "binary_dir": OPENVINO_BINARY_DIR,
-    },
+    **({
+        "gpu_plugin": {
+            "name": "gpu",
+            "prefix": f"{BUILD_BASE}/libs.gpu",
+            "install_dir": OV_RUNTIME_LIBS_DIR,
+            "rpath": LIBS_RPATH,
+            "binary_dir": OPENVINO_BINARY_DIR,
+        }
+    } if "gpu" in SELECTED_PLUGINS else {}),
+    **({
+        "cpu_plugin": {
+            "name": "cpu",
+            "prefix": f"{BUILD_BASE}/libs.cpu",
+            "install_dir": OV_RUNTIME_LIBS_DIR,
+            "rpath": LIBS_RPATH,
+            "binary_dir": OPENVINO_BINARY_DIR,
+        }
+    } if "cpu" in SELECTED_PLUGINS else {}),
+    **({
+        "npu_plugin": {
+            "name": "npu",
+            "prefix": f"{BUILD_BASE}/libs.npu",
+            "install_dir": OV_RUNTIME_LIBS_DIR,
+            "rpath": LIBS_RPATH,
+            "binary_dir": OPENVINO_BINARY_DIR,
+        }
+    } if "npu" in SELECTED_PLUGINS else {}),
     "multi_plugin": {
         "name": "multi",
         "prefix": f"{BUILD_BASE}/libs.multi",
@@ -310,6 +339,13 @@ class CustomBuild(build):
                     # even perform a build in case of binary directory does not exist
                     binary_dir = os.path.join(self.build_temp, binary_dir)
                     self.announce(f"Configuring {comp} cmake project", level=log.INFO)
+                    plugin_flags = [
+                        f"-DENABLE_INTEL_CPU={'ON' if 'cpu' in SELECTED_PLUGINS else 'OFF'}",
+                        f"-DENABLE_INTEL_GPU={'ON' if 'gpu' in SELECTED_PLUGINS else 'OFF'}",
+                        f"-DENABLE_INTEL_NPU={'ON' if 'npu' in SELECTED_PLUGINS else 'OFF'}",
+                    ]
+                    if OV_INCREMENTAL:
+                        plugin_flags.append("-DENABLE_FASTER_BUILD=OFF")
                     self.spawn(["cmake",
                                 f"-DOpenVINODeveloperPackage_DIR={OPENVINO_BINARY_DIR}",
                                 f"-DPython3_EXECUTABLE={sys.executable}",
@@ -317,6 +353,7 @@ class CustomBuild(build):
                                 f"-DCPACK_GENERATOR={CPACK_GENERATOR}",
                                 "-DENABLE_PYTHON=ON",
                                 "-DENABLE_WHEEL=OFF",
+                                *plugin_flags,
                                 self.cmake_args,
                                 "-S", source_dir,
                                 "-B", binary_dir])

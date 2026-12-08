@@ -1,0 +1,33 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 26,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "cpu",
+            "generator": "Ninja",
+            "binaryDir": "D:/ov_build/cpu",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "OpenVINODeveloperPackage_DIR": "D:/ov_build/core",
+                "OpenVINO_DIR": "D:/ov_build/core",
+                "ENABLE_INTEL_CPU": "ON",
+                "DNNL_CPU_RUNTIME": "THREADPOOL",
+                "ONEDNN_CPU_RUNTIME": "THREADPOOL",
+                "ENABLE_FASTER_BUILD": "OFF",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "OUTPUT_ROOT": "D:/ov_build/out",
+                "OV_TEMP": "D:/ov_build/temp"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "cpu",
+            "configurePreset": "cpu"
+        }
+    ]
+}

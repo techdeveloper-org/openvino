@@ -1,0 +1,108 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 26,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base-incremental",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_SHARED_LIBS": "ON",
+        "ENABLE_FASTER_BUILD": "OFF",
+        "ENABLE_TESTS": "OFF",
+        "ENABLE_SAMPLES": "OFF",
+        "ENABLE_DOCS": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "OUTPUT_ROOT": "D:/ov_build/out",
+        "OV_TEMP": "D:/ov_build/temp"
+      }
+    },
+    {
+      "name": "core",
+      "displayName": "OpenVINO Core & Developer Package (No Hardware Plugins)",
+      "description": "Builds openvino runtime, core, frontends, and OpenVINODeveloperPackageConfig.cmake for standalone plugin builds.",
+      "inherits": "base-incremental",
+      "binaryDir": "D:/ov_build/core",
+      "cacheVariables": {
+        "ENABLE_INTEL_CPU": "OFF",
+        "ENABLE_INTEL_GPU": "OFF",
+        "ENABLE_INTEL_NPU": "OFF"
+      }
+    },
+    {
+      "name": "cpu-only",
+      "displayName": "OpenVINO In-Tree CPU Only",
+      "description": "Incremental Ninja build with only Intel CPU plugin enabled.",
+      "inherits": "base-incremental",
+      "binaryDir": "D:/ov_build/cpu-only",
+      "cacheVariables": {
+        "ENABLE_INTEL_CPU": "ON",
+        "ENABLE_INTEL_GPU": "OFF",
+        "ENABLE_INTEL_NPU": "OFF"
+      }
+    },
+    {
+      "name": "gpu-only",
+      "displayName": "OpenVINO In-Tree GPU Only",
+      "description": "Incremental Ninja build with only Intel GPU plugin enabled.",
+      "inherits": "base-incremental",
+      "binaryDir": "D:/ov_build/gpu-only",
+      "cacheVariables": {
+        "ENABLE_INTEL_CPU": "OFF",
+        "ENABLE_INTEL_GPU": "ON",
+        "ENABLE_INTEL_NPU": "OFF"
+      }
+    },
+    {
+      "name": "npu-only",
+      "displayName": "OpenVINO In-Tree NPU Only",
+      "description": "Incremental Ninja build with only Intel NPU plugin enabled.",
+      "inherits": "base-incremental",
+      "binaryDir": "D:/ov_build/npu-only",
+      "cacheVariables": {
+        "ENABLE_INTEL_CPU": "OFF",
+        "ENABLE_INTEL_GPU": "OFF",
+        "ENABLE_INTEL_NPU": "ON"
+      }
+    },
+    {
+      "name": "dev-all",
+      "displayName": "OpenVINO All Plugins (Incremental Ninja)",
+      "description": "Incremental Ninja build with CPU, GPU, and NPU enabled without unity batching.",
+      "inherits": "base-incremental",
+      "binaryDir": "D:/ov_build/dev-all",
+      "cacheVariables": {
+        "ENABLE_INTEL_CPU": "ON",
+        "ENABLE_INTEL_GPU": "ON",
+        "ENABLE_INTEL_NPU": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "core",
+      "configurePreset": "core"
+    },
+    {
+      "name": "cpu-only",
+      "configurePreset": "cpu-only"
+    },
+    {
+      "name": "gpu-only",
+      "configurePreset": "gpu-only"
+    },
+    {
+      "name": "npu-only",
+      "configurePreset": "npu-only"
+    },
+    {
+      "name": "dev-all",
+      "configurePreset": "dev-all"
+    }
+  ]
+}

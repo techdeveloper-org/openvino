@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=77,<=84.2.1", "wheel<=0.48.0", "cmake<=4.4.4"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openvino-core"
+version = "2026.0.0.dev0"
+description = "OpenVINO(TM) Core Runtime & Python Bindings (without hardware plugins)"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.16.6,<2.6.0",
+    "openvino-telemetry>=2023.2.1",
+]

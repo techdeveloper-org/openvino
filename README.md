@@ -147,6 +147,41 @@ Check out the [Awesome OpenVINO](https://github.com/openvinotoolkit/awesome-open
 
 Explore [OpenVINO Performance Benchmarks](https://docs.openvino.ai/2026/about-openvino/performance-benchmarks.html) to discover the optimal hardware configurations and plan your AI deployment based on verified data.
 
+## Modular & Incremental Builds (Core / CPU / GPU / NPU)
+
+To avoid rebuilding the entire repository when changing a single hardware plugin (and to keep `C:` drive free of build artifacts), OpenVINO supports **isolated, incremental Ninja builds** (all build trees, outputs `D:\ov_build\out`, downloaded deps `D:\ov_build\temp`, and compiler temp `D:\ov_build\tmp` live on `D:`) and **modular Python packages** under [`packages/`](./packages):
+
+| Component | Build Directory | CMake Preset | Python Package |
+| :--- | :--- | :--- | :--- |
+| **Core & Runtime** | `D:\ov_build\core` | `core` (root) | [`packages/openvino-core`](./packages/openvino-core) |
+| **Intel CPU Plugin** | `D:\ov_build\cpu` | `cpu` (`src/plugins/intel_cpu`) | [`packages/openvino-cpu`](./packages/openvino-cpu) |
+| **Intel GPU Plugin** | `D:\ov_build\gpu` | `gpu` (`src/plugins/intel_gpu`) | [`packages/openvino-gpu`](./packages/openvino-gpu) |
+| **Intel NPU Plugin** | `D:\ov_build\npu` | `npu` (`src/plugins/intel_npu`) | [`packages/openvino-npu`](./packages/openvino-npu) |
+
+### Quick Incremental Build (Windows PowerShell)
+
+```powershell
+# 1. Build Core once (generates D:\ov_build\core\OpenVINODeveloperPackageConfig.cmake)
+.\scripts\build_component.ps1 -Component core
+
+# 2. Build or incrementally rebuild ONLY the plugin you modified:
+.\scripts\build_component.ps1 -Component gpu
+.\scripts\build_component.ps1 -Component npu
+.\scripts\build_component.ps1 -Component cpu
+```
+
+### Selective Python Wheel Build (`setup.py` / `packages/`)
+
+```powershell
+# Build only core + GPU plugin in setup.py
+$env:OV_PLUGINS = "gpu"
+$env:OV_INCREMENTAL = "1"
+python setup.py bdist_wheel
+
+# Or build standalone plugin wheels directly:
+pip wheel --no-build-isolation --no-deps .\packages\openvino-gpu -w D:\ov_build\wheels
+```
+
 ## Contribution and Support
 
 Check out [Contribution Guidelines](./CONTRIBUTING.md) for more details.
