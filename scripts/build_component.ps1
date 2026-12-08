@@ -28,6 +28,7 @@ $env:TMP = $TempDir
 $SccacheDir = Join-Path $BuildRoot "sccache"
 New-Item -ItemType Directory -Force -Path $SccacheDir | Out-Null
 $env:SCCACHE_DIR = $SccacheDir
+$env:SCCACHE_CACHE_SIZE = "20G"
 
 function Initialize-MsvcEnvironment {
     <#
