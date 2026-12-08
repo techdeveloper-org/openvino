@@ -115,11 +115,16 @@ set(CODEGEN_TEST_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/common_utils/test_kernels_d
 
 enable_testing()
 
-add_custom_target(run_codegen_test${OV_GPU_SUFFIX}
+set(_codegen_test_stamp "${CMAKE_CURRENT_BINARY_DIR}/codegen_test${OV_GPU_SUFFIX}.stamp")
+add_custom_command(
+    OUTPUT "${_codegen_test_stamp}"
     COMMAND ${Python3_EXECUTABLE} -B ${CODEGEN_TEST_SCRIPT}
-    DEPENDS "${CODEGEN_SCRIPT}"
+    COMMAND ${CMAKE_COMMAND} -E touch "${_codegen_test_stamp}"
+    DEPENDS "${CODEGEN_SCRIPT}" "${CODEGEN_TEST_SCRIPT}"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    COMMENT "Running GPU kernel DB codegen test"
 )
+add_custom_target(run_codegen_test${OV_GPU_SUFFIX} DEPENDS "${_codegen_test_stamp}")
 
 add_test(NAME TestOCLCodePreprocessing${OV_GPU_SUFFIX}
          COMMAND ${Python3_EXECUTABLE} -B ${CODEGEN_TEST_SCRIPT}

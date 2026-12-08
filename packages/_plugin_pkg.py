@@ -20,21 +20,21 @@ PLUGIN_SPECS = {
         "description": "OpenVINO(TM) Intel CPU Plugin (standalone incremental package)",
         "preset": "cpu",
         "component": "cpu",
-        "dll_patterns": ["openvino_intel_cpu_plugin*.dll", "*onednn*.dll", "*tbb*.dll"],
+        "dll_patterns": ["openvino_intel_cpu_plugin*.dll"],
     },
     "gpu": {
         "name": "openvino-gpu",
         "description": "OpenVINO(TM) Intel GPU Plugin (standalone incremental package)",
         "preset": "gpu",
         "component": "gpu",
-        "dll_patterns": ["openvino_intel_gpu_plugin*.dll", "*ze_loader*.dll", "*OpenCL*.dll"],
+        "dll_patterns": ["openvino_intel_gpu_plugin*.dll", "*ze_loader*.dll", "*OpenCL*.dll", "cache.json"],
     },
     "npu": {
         "name": "openvino-npu",
         "description": "OpenVINO(TM) Intel NPU Plugin (standalone incremental package)",
         "preset": "npu",
         "component": "npu",
-        "dll_patterns": ["openvino_intel_npu_plugin*.dll", "*npu_compiler*.dll", "*ze_intel_npu*.dll"],
+        "dll_patterns": ["openvino_intel_npu_plugin*.dll", "*npu_compiler*.dll", "openvino_intel_npu_vm_runtime*.dll", "*ze_loader*.dll"],
     },
 }
 
@@ -77,7 +77,7 @@ def build_plugin_package(plugin_key: str) -> None:
         description=spec["description"],
         license="Apache-2.0",
         python_requires=">=3.11",
-        install_requires=["openvino>=2026.0.0.dev0"],
+        install_requires=["openvino-core>=2026.0.0.dev0"],
         packages=[],
         cmdclass={"build_py": BuildPluginPy},
         has_ext_modules=lambda: True,
